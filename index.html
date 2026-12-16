@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pose Dummy</title>
+<style>
+  :root{--bg:#1a1e22;--panel:#23292f;--line:#38414a;--ink:#e6e9ec;--dim:#98a3ad;--acc:#ffb020}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;overflow:hidden}
+  canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+  #ui{position:fixed;top:12px;left:12px;width:250px;max-height:calc(100% - 24px);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px}
+  h1{font-size:15px;margin:0 0 4px}
+  p{margin:0 0 10px;color:var(--dim);font-size:12.5px}
+  .row{display:flex;gap:6px;margin-bottom:8px}
+  button{font:inherit;color:var(--ink);background:#2e3640;border:1px solid var(--line);border-radius:6px;padding:6px 10px;cursor:pointer}
+  button:hover{border-color:var(--acc)} button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+  button.main{background:var(--acc);color:#1a1e22;border-color:var(--acc);font-weight:600}
+  input{font:inherit;color:var(--ink);background:#15191d;border:1px solid var(--line);border-radius:6px;padding:6px 8px;min-width:0;flex:1}
+  #sel{margin-bottom:10px;font-weight:600}
+  #list{list-style:none;margin:0;padding:0}
+  #list li{display:flex;gap:6px;align-items:center;margin-bottom:6px}
+  #list li span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #list button{padding:3px 8px}
+  .empty{color:var(--dim);font-size:12.5px}
+  .sl{display:grid;grid-template-columns:1fr auto;gap:0 8px;margin-bottom:8px;font-size:12.5px;color:var(--dim)}
+  .sl input{grid-column:1/-1;width:100%;padding:0;accent-color:var(--acc)}
+  .sl output{color:var(--ink);font-variant-numeric:tabular-nums}
+  #ctrl.off .sl,#ctrl.off #jreset{opacity:.45;pointer-events:none}
+  button.on{background:#d9534f;border-color:#d9534f}
+  @media(max-width:560px){#ui{width:calc(100% - 24px);max-height:42%;top:auto;bottom:12px}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <h1>Pose dummy</h1>
+  <p>Click a joint, then use the sliders or drag it. Shift+drag twists. Locked joints (red) ignore drags, sliders, Reset and Load. Drag empty space to orbit, scroll to zoom.</p>
+  <div id="sel">No joint selected</div>
+  <div id="ctrl">
+    <label class="sl"><span>Swing front/back</span><output id="vx">0°</output><input type="range" id="sx" min="-180" max="180" step="1" value="0"></label>
+    <label class="sl"><span>Twist</span><output id="vy">0°</output><input type="range" id="sy" min="-180" max="180" step="1" value="0"></label>
+    <label class="sl"><span>Swing side</span><output id="vz">0°</output><input type="range" id="sz" min="-180" max="180" step="1" value="0"></label>
+    <div class="row"><button id="lock">Lock joint</button><button id="jreset">Reset joint</button></div>
+  </div>
+  <div class="row"><button id="lockall">Lock all</button><button id="unlockall">Unlock all</button></div>
+  <div class="row"><button id="undo">Undo</button><button id="reset">Reset pose</button></div>
+  <div class="row"><input id="name" placeholder="Pose name" aria-label="Pose name"><button id="save" class="main">Save pose</button></div>
+  <ul id="list"></ul>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({canvas, antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1a1e22);
+const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 50);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+sun.position.set(2, 4, 3); scene.add(sun);
+const grid = new THREE.GridHelper(4, 20, 0x4a5560, 0x2d353c);
+scene.add(grid);
+
+// ---------- Skeleton ----------
+const BODY = 0xd8c8a8, JOINT = 0x4fb8ac, SELECTED = 0xffb020;
+const bodyMat = new THREE.MeshStandardMaterial({color: BODY, roughness: 0.7});
+const joints = {};          // name -> Object3D
+const pickables = [];       // joint sphere meshes
+let selected = null;
+
+function J(name, parent, pos, r, dir) {
+  const g = new THREE.Object3D();
+  g.position.set(...pos);
+  g.userData = {name, dir: new THREE.Vector3(...(dir || [0, -1, 0]))};
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 14),
+    new THREE.MeshStandardMaterial({color: JOINT, roughness: 0.4}));
+  m.userData.joint = g; g.userData.mesh = m;
+  g.add(m); pickables.push(m);
+  parent.add(g); joints[name] = g;
+  if (parent !== scene) link(parent, g, Math.min(r, parent.userData.mesh.geometry.parameters.radius) * 0.8);
+  return g;
+}
+function link(parent, child, r) {
+  const v = child.position.clone(), len = v.length();
+  const c = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 16), bodyMat);
+  c.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), v.clone().normalize());
+  c.position.copy(v).multiplyScalar(0.5);
+  parent.add(c);
+}
+function box(parent, size, pos) {
+  const b = new THREE.Mesh(new THREE.BoxGeometry(...size), bodyMat);
+  b.position.set(...pos); parent.add(b); return b;
+}
+
+const UP = [0, 1, 0];
+const pelvis  = J('Pelvis', scene, [0, 1.03, 0], 0.09, UP);
+const abdomen = J('Abdomen', pelvis, [0, 0.17, 0], 0.075, UP);
+const chest   = J('Chest', abdomen, [0, 0.2, 0], 0.085, UP);
+const neck    = J('Neck', chest, [0, 0.3, 0], 0.05, UP);
+const head    = J('Head', neck, [0, 0.12, 0], 0.055, UP);
+box(pelvis, [0.3, 0.12, 0.17], [0, 0.0, 0]);
+box(chest,  [0.36, 0.32, 0.2], [0, 0.09, 0]);
+const skull = new THREE.Mesh(new THREE.SphereGeometry(0.115, 24, 16), bodyMat);
+skull.position.set(0, 0.1, 0); head.add(skull);
+const nose = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.07, 12), new THREE.MeshStandardMaterial({color: 0xc86a5a}));
+nose.rotation.x = Math.PI / 2; nose.position.set(0, 0.1, 0.14); head.add(nose);
+
+for (const [s, x] of [['L', 1], ['R', -1]]) {
+  const sh = J('Shoulder ' + s, chest, [0.21 * x, 0.22, 0], 0.06);
+  const el = J('Elbow ' + s, sh, [0, -0.3, 0], 0.05);
+  const wr = J('Wrist ' + s, el, [0, -0.27, 0], 0.045);
+  box(wr, [0.08, 0.14, 0.03], [0, -0.09, 0]);
+  const hip = J('Hip ' + s, pelvis, [0.1 * x, -0.1, 0], 0.07);
+  const kn = J('Knee ' + s, hip, [0, -0.43, 0], 0.06);
+  const an = J('Ankle ' + s, kn, [0, -0.42, 0], 0.05, [0, 0, 1]);
+  box(an, [0.09, 0.06, 0.21], [0, -0.04, 0.06]);
+}
+
+// ---------- Camera orbit ----------
+const orbit = {theta: 0.5, phi: 1.35, dist: 3.4, target: new THREE.Vector3(0, 1, 0)};
+function placeCamera() {
+  const o = orbit;
+  camera.position.set(
+    o.target.x + o.dist * Math.sin(o.phi) * Math.sin(o.theta),
+    o.target.y + o.dist * Math.cos(o.phi),
+    o.target.z + o.dist * Math.sin(o.phi) * Math.cos(o.theta));
+  camera.lookAt(o.target);
+  camera.updateMatrixWorld();
+}
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+
+// ---------- Selection ----------
+const LOCKED = 0xd9534f;
+const locks = new Set();
+const selEl = document.getElementById('sel'), ctrl = document.getElementById('ctrl');
+const sl = ['x','y','z'].map(k => ({s: document.getElementById('s'+k), v: document.getElementById('v'+k)}));
+const lockBtn = document.getElementById('lock');
+function paint() {
+  for (const n in joints) {
+    const j = joints[n];
+    j.userData.mesh.material.color.setHex(j === selected ? SELECTED : locks.has(j) ? LOCKED : JOINT);
+  }
+}
+function syncSliders() {
+  if (!selected) return;
+  const e = new THREE.Euler(0, 0, 0, 'XYZ').setFromQuaternion(selected.quaternion);
+  [e.x, e.y, e.z].forEach((r, i) => {
+    const d = Math.round(THREE.MathUtils.radToDeg(r));
+    sl[i].s.value = d; sl[i].v.textContent = d + '°';
+  });
+}
+function syncUI() {
+  const j = selected, lk = j && locks.has(j);
+  selEl.textContent = j ? 'Selected: ' + j.userData.name + (lk ? ' (locked)' : '') : 'No joint selected';
+  ctrl.classList.toggle('off', !j || lk);
+  sl.forEach(o => o.s.disabled = !j || lk);
+  lockBtn.disabled = !j;
+  lockBtn.textContent = lk ? 'Unlock joint' : 'Lock joint';
+  lockBtn.classList.toggle('on', !!lk);
+  if (j) syncSliders();
+}
+function select(j) { selected = j; paint(); syncUI(); }
+sl.forEach(o => {
+  o.s.addEventListener('pointerdown', pushUndo);
+  o.s.addEventListener('keydown', pushUndo);
+  o.s.addEventListener('input', () => {
+    if (!selected || locks.has(selected)) return;
+    const d = sl.map(q => +q.s.value);
+    sl.forEach((q, i) => q.v.textContent = d[i] + '°');
+    selected.rotation.set(...d.map(THREE.MathUtils.degToRad));
+  });
+});
+lockBtn.onclick = () => {
+  if (!selected) return;
+  locks.has(selected) ? locks.delete(selected) : locks.add(selected);
+  paint(); syncUI();
+};
+document.getElementById('jreset').onclick = () => {
+  if (!selected || locks.has(selected)) return;
+  pushUndo(); selected.quaternion.identity(); syncSliders();
+};
+document.getElementById('lockall').onclick = () => { ORDER.forEach(n => locks.add(joints[n])); paint(); syncUI(); };
+document.getElementById('unlockall').onclick = () => { locks.clear(); paint(); syncUI(); };
+
+// ---------- Pose data ----------
+const ORDER = Object.keys(joints);
+const snapshot = () => ORDER.map(n => joints[n].quaternion.toArray());
+function apply(snap, keepLocked) {
+  ORDER.forEach((n, i) => { if (!(keepLocked && locks.has(joints[n]))) joints[n].quaternion.fromArray(snap[i]); });
+  syncUI();
+}
+const undoStack = [];
+function pushUndo() { undoStack.push(snapshot()); if (undoStack.length > 100) undoStack.shift(); }
+
+// ---------- Pointer interaction ----------
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+let drag = null;
+function pick(e) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObjects(pickables, false)[0];
+  return hit ? hit.object.userData.joint : null;
+}
+canvas.addEventListener('pointerdown', e => {
+  canvas.setPointerCapture(e.pointerId);
+  const j = pick(e);
+  if (j) {
+    select(j);
+    if (locks.has(j)) drag = {mode: 'orbit', x: e.clientX, y: e.clientY, moved: true};
+    else { pushUndo(); drag = {mode: 'joint', x: e.clientX, y: e.clientY}; }
+  }
+  else drag = {mode: 'orbit', x: e.clientX, y: e.clientY, moved: false};
+  canvas.style.cursor = 'grabbing';
+});
+canvas.addEventListener('pointermove', e => {
+  if (!drag) { canvas.style.cursor = pick(e) ? 'pointer' : 'grab'; return; }
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.mode === 'orbit') {
+    drag.moved = true;
+    orbit.theta -= dx * 0.008;
+    orbit.phi = Math.min(Math.PI - 0.05, Math.max(0.05, orbit.phi - dy * 0.008));
+  } else rotateJoint(selected, dx, dy, e.shiftKey);
+});
+canvas.addEventListener('pointerup', () => {
+  if (drag && drag.mode === 'orbit' && !drag.moved) select(null);
+  drag = null; canvas.style.cursor = 'grab';
+});
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  orbit.dist = Math.min(8, Math.max(1.2, orbit.dist * (1 + e.deltaY * 0.001)));
+}, {passive: false});
+
+const _q = new THREE.Quaternion(), _p = new THREE.Quaternion(), _jw = new THREE.Quaternion();
+function rotateJoint(j, dx, dy, twist) {
+  if (locks.has(j)) return;
+  scene.updateMatrixWorld(true);
+  const bone = j.userData.dir.clone().applyQuaternion(j.getWorldQuaternion(_jw)).normalize();
+  let axis, angle;
+  if (twist) { axis = bone; angle = dx * 0.015; }
+  else {
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+    const dragDir = right.multiplyScalar(dx).add(up.multiplyScalar(-dy));
+    axis = new THREE.Vector3().crossVectors(bone, dragDir);
+    if (axis.lengthSq() < 1e-8) return;
+    angle = Math.hypot(dx, dy) * 0.012;
+    axis.normalize();
+  }
+  const qw = _q.setFromAxisAngle(axis, angle);
+  const p = j.parent.getWorldQuaternion(_p);
+  // local' = parent^-1 * qw * parent * local
+  const l = p.clone().invert().multiply(qw).multiply(p).multiply(j.quaternion);
+  j.quaternion.copy(l).normalize();
+  syncSliders();
+}
+
+// ---------- Buttons + saved poses ----------
+const KEY = 'pose-dummy-poses';
+const listEl = document.getElementById('list'), nameEl = document.getElementById('name');
+let saved = [];
+try { saved = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (_) {}
+function persist() { try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (_) {} }
+function renderList() {
+  listEl.innerHTML = '';
+  if (!saved.length) { listEl.innerHTML = '<li class="empty">No saved poses yet.</li>'; return; }
+  saved.forEach((p, i) => {
+    const li = document.createElement('li');
+    const s = document.createElement('span'); s.textContent = p.name; s.title = p.name;
+    const load = document.createElement('button'); load.textContent = 'Load';
+    load.onclick = () => { pushUndo(); apply(p.snap, true); };
+    const del = document.createElement('button'); del.textContent = 'Delete';
+    del.onclick = () => { saved.splice(i, 1); persist(); renderList(); };
+    li.append(s, load, del); listEl.append(li);
+  });
+}
+document.getElementById('save').onclick = () => {
+  const name = nameEl.value.trim() || 'Pose ' + (saved.length + 1);
+  saved.push({name, snap: snapshot()}); persist(); renderList(); nameEl.value = '';
+};
+document.getElementById('reset').onclick = () => { pushUndo(); ORDER.forEach(n => { if (!locks.has(joints[n])) joints[n].quaternion.identity(); }); syncUI(); };
+document.getElementById('undo').onclick = () => { const s = undoStack.pop(); if (s) apply(s, false); };
+addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z' && document.activeElement !== nameEl) { e.preventDefault(); const s = undoStack.pop(); if (s) apply(s, false); }
+});
+nameEl.addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('save').click(); });
+
+renderList(); resize(); syncUI();
+(function loop() { placeCamera(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
+</script>
+</body>
+</html>
