@@ -47,6 +47,8 @@
   <div class="row"><button id="undo">Undo</button><button id="reset">Reset pose</button></div>
   <div class="row"><input id="name" placeholder="Pose name" aria-label="Pose name"><button id="save" class="main">Save pose</button></div>
   <ul id="list"></ul>
+  <div class="row"><button id="export">Export</button><button id="import">Import</button><input type="file" id="file" accept="application/json,.json" hidden></div>
+  <div id="msg" class="empty" role="status"></div>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -293,6 +295,44 @@ addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'z' && document.activeElement !== nameEl) { e.preventDefault(); const s = undoStack.pop(); if (s) apply(s, false); }
 });
 nameEl.addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('save').click(); });
+
+// ---------- Import / export ----------
+const msgEl = document.getElementById('msg'), fileEl = document.getElementById('file');
+const say = t => { msgEl.textContent = t; };
+const plural = n => n + ' pose' + (n === 1 ? '' : 's');
+const validSnap = s => Array.isArray(s) && s.length === ORDER.length &&
+  s.every(q => Array.isArray(q) && q.length === 4 && q.every(Number.isFinite));
+document.getElementById('export').onclick = () => {
+  const poses = saved.length ? saved : [{name: 'Current pose', snap: snapshot()}];
+  const data = {format: 'pose-dummy', version: 1, joints: ORDER, poses};
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], {type: 'application/json'}));
+  const a = document.createElement('a');
+  a.href = url; a.download = 'pose-dummy-poses.json'; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  say('Exported ' + plural(poses.length) + '.');
+};
+document.getElementById('import').onclick = () => fileEl.click();
+fileEl.onchange = async () => {
+  const f = fileEl.files[0]; fileEl.value = '';
+  if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    const list = Array.isArray(data) ? data : data && data.poses;
+    if (!Array.isArray(list)) throw new Error('no poses found');
+    const names = Array.isArray(data.joints) ? data.joints : null;
+    let added = 0, skipped = 0;
+    for (const p of list) {
+      let snap = p && p.snap;
+      // remap by joint name if the file stores joints in a different order
+      if (names && Array.isArray(snap) && names.length === snap.length) snap = ORDER.map(n => snap[names.indexOf(n)]);
+      if (!validSnap(snap)) { skipped++; continue; }
+      snap = snap.map(q => new THREE.Quaternion().fromArray(q).normalize().toArray());
+      saved.push({name: String(p.name || 'Imported ' + (saved.length + 1)).slice(0, 60), snap}); added++;
+    }
+    persist(); renderList();
+    say('Imported ' + plural(added) + (skipped ? ', skipped ' + skipped + ' invalid.' : '.'));
+  } catch (err) { say('Import failed: ' + err.message); }
+};
 
 renderList(); resize(); syncUI();
 (function loop() { placeCamera(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
