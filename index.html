@@ -45,6 +45,8 @@
   </div>
   <div class="row"><button id="lockall">Lock all</button><button id="unlockall">Unlock all</button></div>
   <div class="row"><button id="undo">Undo</button><button id="reset">Reset pose</button></div>
+  <div class="row"><button id="camlock">Lock camera</button><button id="camunlock">Unlock camera</button><button id="camreset">Reset camera</button></div>
+  <div class="row"><button id="zoomout" aria-label="Zoom out">Zoom −</button><input type="range" id="zoom" min="1.2" max="8" step="0.01" value="3.4" aria-label="Camera zoom"><button id="zoomin" aria-label="Zoom in">Zoom +</button></div>
   <div class="row"><input id="name" placeholder="Pose name" aria-label="Pose name"><button id="save" class="main">Save pose</button></div>
   <ul id="list"></ul>
   <div class="row"><button id="export">Export</button><button id="import">Import</button><input type="file" id="file" accept="application/json,.json" hidden></div>
@@ -122,7 +124,39 @@ for (const [s, x] of [['L', 1], ['R', -1]]) {
 }
 
 // ---------- Camera orbit ----------
-const orbit = {theta: 0.5, phi: 1.35, dist: 3.4, target: new THREE.Vector3(0, 1, 0)};
+const CAM_HOME = {theta: 0.5, phi: 1.35, dist: 3.4, target: new THREE.Vector3(0, 1, 0)};
+const orbit = {theta: CAM_HOME.theta, phi: CAM_HOME.phi, dist: CAM_HOME.dist, target: CAM_HOME.target.clone()};
+let cameraLocked = false;
+const zoomEl = document.getElementById('zoom');
+function syncCameraUI() {
+  zoomEl.value = orbit.dist;
+  zoomEl.disabled = cameraLocked;
+  document.getElementById('zoomin').disabled = cameraLocked;
+  document.getElementById('zoomout').disabled = cameraLocked;
+  const lock = document.getElementById('camlock');
+  lock.classList.toggle('on', cameraLocked);
+  lock.textContent = cameraLocked ? 'Camera locked' : 'Lock camera';
+}
+function setZoom(dist) {
+  if (cameraLocked) return;
+  orbit.dist = Math.min(8, Math.max(1.2, dist));
+  syncCameraUI();
+}
+document.getElementById('camlock').onclick = () => { cameraLocked = true; drag = null; syncCameraUI(); };
+document.getElementById('camunlock').onclick = () => { cameraLocked = false; syncCameraUI(); };
+document.getElementById('camreset').onclick = () => {
+  orbit.theta = CAM_HOME.theta; orbit.phi = CAM_HOME.phi; orbit.dist = CAM_HOME.dist;
+  orbit.target.copy(CAM_HOME.target); syncCameraUI();
+};
+document.getElementById('zoomin').onclick = () => setZoom(orbit.dist * 0.85);
+document.getElementById('zoomout').onclick = () => setZoom(orbit.dist / 0.85);
+zoomEl.addEventListener('input', () => setZoom(+zoomEl.value));
+function panCamera(dx, dy) {
+  const scale = orbit.dist * 0.0016;
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+  orbit.target.add(right.multiplyScalar(-dx * scale)).add(up.multiplyScalar(dy * scale));
+}
 function placeCamera() {
   const o = orbit;
   camera.position.set(
@@ -205,6 +239,8 @@ function pushUndo() { undoStack.push(snapshot()); if (undoStack.length > 100) un
 // ---------- Pointer interaction ----------
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
 let drag = null;
+const pointers = new Map();
+let pinch = null;
 function pick(e) {
   const r = canvas.getBoundingClientRect();
   ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
@@ -212,34 +248,67 @@ function pick(e) {
   const hit = ray.intersectObjects(pickables, false)[0];
   return hit ? hit.object.userData.joint : null;
 }
+canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('pointerdown', e => {
   canvas.setPointerCapture(e.pointerId);
-  const j = pick(e);
-  if (j) {
-    select(j);
-    if (locks.has(j)) drag = {mode: 'orbit', x: e.clientX, y: e.clientY, moved: true};
-    else { pushUndo(); drag = {mode: 'joint', x: e.clientX, y: e.clientY}; }
+  pointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinch = {dist: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2};
+    drag = null;
+    return;
   }
-  else drag = {mode: 'orbit', x: e.clientX, y: e.clientY, moved: false};
+  const pan = e.button === 1 || e.button === 2 || e.ctrlKey || e.metaKey;
+  if (pan) {
+    if (!cameraLocked) drag = {mode: 'pan', x: e.clientX, y: e.clientY, moved: true};
+  } else {
+    const j = pick(e);
+    if (j) {
+      select(j);
+      if (locks.has(j)) drag = {mode: 'orbit', x: e.clientX, y: e.clientY, moved: true};
+      else { pushUndo(); drag = {mode: 'joint', x: e.clientX, y: e.clientY}; }
+    }
+    else drag = {mode: 'orbit', x: e.clientX, y: e.clientY, moved: false};
+  }
   canvas.style.cursor = 'grabbing';
 });
 canvas.addEventListener('pointermove', e => {
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
+  if (pinch && pointers.size === 2) {
+    if (!cameraLocked) {
+      const [a, b] = [...pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const x = (a.x + b.x) / 2, y = (a.y + b.y) / 2;
+      if (dist > 0 && pinch.dist > 0) setZoom(orbit.dist * pinch.dist / dist);
+      panCamera(x - pinch.x, y - pinch.y);
+      pinch = {dist, x, y};
+    }
+    return;
+  }
   if (!drag) { canvas.style.cursor = pick(e) ? 'pointer' : 'grab'; return; }
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   drag.x = e.clientX; drag.y = e.clientY;
-  if (drag.mode === 'orbit') {
+  if (drag.mode === 'pan') {
+    if (!cameraLocked) panCamera(dx, dy);
+  } else if (drag.mode === 'orbit') {
     drag.moved = true;
-    orbit.theta -= dx * 0.008;
-    orbit.phi = Math.min(Math.PI - 0.05, Math.max(0.05, orbit.phi - dy * 0.008));
+    if (!cameraLocked) {
+      orbit.theta -= dx * 0.008;
+      orbit.phi = Math.min(Math.PI - 0.05, Math.max(0.05, orbit.phi - dy * 0.008));
+    }
   } else rotateJoint(selected, dx, dy, e.shiftKey);
 });
-canvas.addEventListener('pointerup', () => {
+function endPointer(e) {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinch = null;
   if (drag && drag.mode === 'orbit' && !drag.moved) select(null);
   drag = null; canvas.style.cursor = 'grab';
-});
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
 canvas.addEventListener('wheel', e => {
   e.preventDefault();
-  orbit.dist = Math.min(8, Math.max(1.2, orbit.dist * (1 + e.deltaY * 0.001)));
+  setZoom(orbit.dist * (1 + e.deltaY * 0.001));
 }, {passive: false});
 
 const _q = new THREE.Quaternion(), _p = new THREE.Quaternion(), _jw = new THREE.Quaternion();
@@ -334,7 +403,7 @@ fileEl.onchange = async () => {
   } catch (err) { say('Import failed: ' + err.message); }
 };
 
-renderList(); resize(); syncUI();
+renderList(); resize(); syncUI(); syncCameraUI();
 (function loop() { placeCamera(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
 </script>
 </body>
