@@ -1,6 +1,6 @@
 # Pose Dummy
 
-**Live demo:** https://snowfox-rubait.github.io/pose-dummy/
+**Live demo:** https://rubait.me/pose-dummy/
 
 Single-file 3D pose dummy (Three.js via CDN). Open index.html in a browser.
 
