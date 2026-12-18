@@ -35,14 +35,20 @@
 <canvas id="c"></canvas>
 <div id="ui">
   <h1>Pose dummy</h1>
-  <p>Click a joint, then use the sliders or drag it. Shift+drag twists. Locked joints (red) ignore drags, sliders, Reset and Load. Drag empty space to orbit, scroll to zoom.</p>
+  <p>Pick a joint from the list or click it, then drag it or use sliders/buttons. Drag bends forward/back/sideways; Shift+drag twists. Alt+drag moves the whole dummy. Locked joints (red) ignore drags, sliders, Reset and Load. Drag empty space to orbit, right-drag to pan, scroll/pinch to zoom.</p>
   <div id="sel">No joint selected</div>
+  <div class="row"><select id="jointsel" aria-label="Select joint" style="flex:1;font:inherit;color:var(--ink);background:#15191d;border:1px solid var(--line);border-radius:6px;padding:6px"></select></div>
   <div id="ctrl">
-    <label class="sl"><span>Swing front/back</span><output id="vx">0°</output><input type="range" id="sx" min="-180" max="180" step="1" value="0"></label>
-    <label class="sl"><span>Twist</span><output id="vy">0°</output><input type="range" id="sy" min="-180" max="180" step="1" value="0"></label>
-    <label class="sl"><span>Swing side</span><output id="vz">0°</output><input type="range" id="sz" min="-180" max="180" step="1" value="0"></label>
+    <label class="sl"><span id="lx">Bend front/back</span><output id="vx">0°</output><input type="range" id="sx" min="-180" max="180" step="1" value="0"></label>
+    <label class="sl"><span id="ly">Twist</span><output id="vy">0°</output><input type="range" id="sy" min="-180" max="180" step="1" value="0"></label>
+    <label class="sl"><span id="lz">Bend side</span><output id="vz">0°</output><input type="range" id="sz" min="-180" max="180" step="1" value="0"></label>
+    <div class="row"><button id="bendback">Bend back</button><button id="bendfwd">Bend fwd</button><button id="bendleft">Bend left</button><button id="bendright">Bend right</button></div>
     <div class="row"><button id="lock">Lock joint</button><button id="jreset">Reset joint</button></div>
   </div>
+  <label class="sl"><span>Move dummy left/right</span><output id="vrx">0</output><input type="range" id="rootx" min="-1" max="1" step="0.01" value="0"></label>
+  <label class="sl"><span>Move dummy down/up</span><output id="vry">0</output><input type="range" id="rooty" min="-1" max="1" step="0.01" value="0"></label>
+  <label class="sl"><span>Move dummy back/front</span><output id="vrz">0</output><input type="range" id="rootz" min="-1" max="1" step="0.01" value="0"></label>
+  <div class="row"><button id="rootreset">Reset position</button></div>
   <div class="row"><button id="lockall">Lock all</button><button id="unlockall">Unlock all</button></div>
   <div class="row"><button id="undo">Undo</button><button id="reset">Reset pose</button></div>
   <div class="row"><button id="camlock">Lock camera</button><button id="camunlock">Unlock camera</button><button id="camreset">Reset camera</button></div>
@@ -82,7 +88,10 @@ function J(name, parent, pos, r, dir) {
   const m = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 14),
     new THREE.MeshStandardMaterial({color: JOINT, roughness: 0.4}));
   m.userData.joint = g; g.userData.mesh = m;
-  g.add(m); pickables.push(m);
+  g.add(m);
+  const pickMesh = new THREE.Mesh(new THREE.SphereGeometry(Math.max(r * 1.9, 0.1), 10, 8),
+    new THREE.MeshBasicMaterial({visible: false}));
+  pickMesh.userData.joint = g; g.add(pickMesh); pickables.push(pickMesh);
   parent.add(g); joints[name] = g;
   if (parent !== scene) link(parent, g, Math.min(r, parent.userData.mesh.geometry.parameters.radius) * 0.8);
   return g;
@@ -101,6 +110,7 @@ function box(parent, size, pos) {
 
 const UP = [0, 1, 0];
 const pelvis  = J('Pelvis', scene, [0, 1.03, 0], 0.09, UP);
+const ROOT_HOME = pelvis.position.clone();
 const abdomen = J('Abdomen', pelvis, [0, 0.17, 0], 0.075, UP);
 const chest   = J('Chest', abdomen, [0, 0.2, 0], 0.085, UP);
 const neck    = J('Neck', chest, [0, 0.3, 0], 0.05, UP);
@@ -201,9 +211,42 @@ function syncUI() {
   lockBtn.disabled = !j;
   lockBtn.textContent = lk ? 'Unlock joint' : 'Lock joint';
   lockBtn.classList.toggle('on', !!lk);
+  jointSel.value = j ? j.userData.name : '';
+  const ankle = j && j.userData.name.startsWith('Ankle');
+  document.getElementById('lx').textContent = ankle ? 'Pitch (toe up/down)' : 'Bend front/back';
+  document.getElementById('ly').textContent = ankle ? 'Yaw (toe in/out)' : 'Twist';
+  document.getElementById('lz').textContent = ankle ? 'Roll / twist' : 'Bend side';
   if (j) syncSliders();
 }
 function select(j) { selected = j; paint(); syncUI(); }
+const jointSel = document.getElementById('jointsel');
+jointSel.innerHTML = '<option value="">Select joint…</option>' + ORDER.map(n => '<option>' + n + '</option>').join('');
+jointSel.onchange = () => select(jointSel.value ? joints[jointSel.value] : null);
+const rootSl = ['x','y','z'].map(k => ({s: document.getElementById('root'+k), v: document.getElementById('vr'+k)}));
+function syncRootUI() {
+  const off = pelvis.position.clone().sub(ROOT_HOME);
+  [off.x, off.y, off.z].forEach((val, i) => { rootSl[i].s.value = val; rootSl[i].v.textContent = val.toFixed(2); });
+}
+rootSl.forEach((o, i) => {
+  o.s.addEventListener('pointerdown', pushUndo);
+  o.s.addEventListener('input', () => {
+    const off = rootSl.map(q => +q.s.value);
+    pelvis.position.set(ROOT_HOME.x + off[0], ROOT_HOME.y + off[1], ROOT_HOME.z + off[2]);
+    syncRootUI();
+  });
+});
+document.getElementById('rootreset').onclick = () => { pushUndo(); pelvis.position.copy(ROOT_HOME); syncRootUI(); };
+function bendSelected(axis, deg) {
+  if (!selected || locks.has(selected)) return;
+  pushUndo();
+  const q = new THREE.Quaternion().setFromAxisAngle(axis, THREE.MathUtils.degToRad(deg));
+  selected.quaternion.premultiply(q).normalize();
+  syncSliders();
+}
+document.getElementById('bendfwd').onclick = () => bendSelected(new THREE.Vector3(1,0,0), 15);
+document.getElementById('bendback').onclick = () => bendSelected(new THREE.Vector3(1,0,0), -15);
+document.getElementById('bendleft').onclick = () => bendSelected(new THREE.Vector3(0,0,1), 15);
+document.getElementById('bendright').onclick = () => bendSelected(new THREE.Vector3(0,0,1), -15);
 sl.forEach(o => {
   o.s.addEventListener('pointerdown', pushUndo);
   o.s.addEventListener('keydown', pushUndo);
@@ -228,10 +271,12 @@ document.getElementById('unlockall').onclick = () => { locks.clear(); paint(); s
 
 // ---------- Pose data ----------
 const ORDER = Object.keys(joints);
-const snapshot = () => ORDER.map(n => joints[n].quaternion.toArray());
-function apply(snap, keepLocked) {
+const snapshot = () => ({snap: ORDER.map(n => joints[n].quaternion.toArray()), root: pelvis.position.toArray()});
+function apply(data, keepLocked) {
+  const snap = Array.isArray(data) ? data : data.snap;
   ORDER.forEach((n, i) => { if (!(keepLocked && locks.has(joints[n]))) joints[n].quaternion.fromArray(snap[i]); });
-  syncUI();
+  if (!Array.isArray(data) && Array.isArray(data.root)) pelvis.position.fromArray(data.root);
+  syncRootUI(); syncUI();
 }
 const undoStack = [];
 function pushUndo() { undoStack.push(snapshot()); if (undoStack.length > 100) undoStack.shift(); }
@@ -259,7 +304,8 @@ canvas.addEventListener('pointerdown', e => {
     return;
   }
   const pan = e.button === 1 || e.button === 2 || e.ctrlKey || e.metaKey;
-  if (pan) {
+  if (e.altKey) { pushUndo(); drag = {mode: 'root', x: e.clientX, y: e.clientY, moved: true}; }
+  else if (pan) {
     if (!cameraLocked) drag = {mode: 'pan', x: e.clientX, y: e.clientY, moved: true};
   } else {
     const j = pick(e);
@@ -288,7 +334,13 @@ canvas.addEventListener('pointermove', e => {
   if (!drag) { canvas.style.cursor = pick(e) ? 'pointer' : 'grab'; return; }
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   drag.x = e.clientX; drag.y = e.clientY;
-  if (drag.mode === 'pan') {
+  if (drag.mode === 'root') {
+    const scale = orbit.dist * 0.0016;
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+    pelvis.position.add(right.multiplyScalar(dx * scale)).add(up.multiplyScalar(-dy * scale));
+    syncRootUI();
+  } else if (drag.mode === 'pan') {
     if (!cameraLocked) panCamera(dx, dy);
   } else if (drag.mode === 'orbit') {
     drag.moved = true;
@@ -316,18 +368,16 @@ function rotateJoint(j, dx, dy, twist) {
   if (locks.has(j)) return;
   scene.updateMatrixWorld(true);
   const bone = j.userData.dir.clone().applyQuaternion(j.getWorldQuaternion(_jw)).normalize();
-  let axis, angle;
-  if (twist) { axis = bone; angle = dx * 0.015; }
+  let qw;
+  if (twist) qw = _q.setFromAxisAngle(bone, dx * 0.015);
   else {
+    // Bend around camera axes: vertical drag = forward/back, horizontal = sideways.
+    // Works for every joint incl. pelvis/torso, whose bone points up.
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
-    const dragDir = right.multiplyScalar(dx).add(up.multiplyScalar(-dy));
-    axis = new THREE.Vector3().crossVectors(bone, dragDir);
-    if (axis.lengthSq() < 1e-8) return;
-    angle = Math.hypot(dx, dy) * 0.012;
-    axis.normalize();
+    qw = new THREE.Quaternion().setFromAxisAngle(up, -dx * 0.01)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(right, dy * 0.01));
   }
-  const qw = _q.setFromAxisAngle(axis, angle);
   const p = j.parent.getWorldQuaternion(_p);
   // local' = parent^-1 * qw * parent * local
   const l = p.clone().invert().multiply(qw).multiply(p).multiply(j.quaternion);
@@ -348,7 +398,7 @@ function renderList() {
     const li = document.createElement('li');
     const s = document.createElement('span'); s.textContent = p.name; s.title = p.name;
     const load = document.createElement('button'); load.textContent = 'Load';
-    load.onclick = () => { pushUndo(); apply(p.snap, true); };
+    load.onclick = () => { pushUndo(); apply(p, true); };
     const del = document.createElement('button'); del.textContent = 'Delete';
     del.onclick = () => { saved.splice(i, 1); persist(); renderList(); };
     li.append(s, load, del); listEl.append(li);
@@ -356,7 +406,7 @@ function renderList() {
 }
 document.getElementById('save').onclick = () => {
   const name = nameEl.value.trim() || 'Pose ' + (saved.length + 1);
-  saved.push({name, snap: snapshot()}); persist(); renderList(); nameEl.value = '';
+  const cur = snapshot(); saved.push({name, snap: cur.snap, root: cur.root}); persist(); renderList(); nameEl.value = '';
 };
 document.getElementById('reset').onclick = () => { pushUndo(); ORDER.forEach(n => { if (!locks.has(joints[n])) joints[n].quaternion.identity(); }); syncUI(); };
 document.getElementById('undo').onclick = () => { const s = undoStack.pop(); if (s) apply(s, false); };
@@ -372,7 +422,7 @@ const plural = n => n + ' pose' + (n === 1 ? '' : 's');
 const validSnap = s => Array.isArray(s) && s.length === ORDER.length &&
   s.every(q => Array.isArray(q) && q.length === 4 && q.every(Number.isFinite));
 document.getElementById('export').onclick = () => {
-  const poses = saved.length ? saved : [{name: 'Current pose', snap: snapshot()}];
+  const cur = snapshot(); const poses = saved.length ? saved : [{name: 'Current pose', snap: cur.snap, root: cur.root}];
   const data = {format: 'pose-dummy', version: 1, joints: ORDER, poses};
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], {type: 'application/json'}));
   const a = document.createElement('a');
@@ -396,14 +446,14 @@ fileEl.onchange = async () => {
       if (names && Array.isArray(snap) && names.length === snap.length) snap = ORDER.map(n => snap[names.indexOf(n)]);
       if (!validSnap(snap)) { skipped++; continue; }
       snap = snap.map(q => new THREE.Quaternion().fromArray(q).normalize().toArray());
-      saved.push({name: String(p.name || 'Imported ' + (saved.length + 1)).slice(0, 60), snap}); added++;
+      saved.push({name: String(p.name || 'Imported ' + (saved.length + 1)).slice(0, 60), snap, root: Array.isArray(p.root) && p.root.length === 3 && p.root.every(Number.isFinite) ? p.root : undefined}); added++;
     }
     persist(); renderList();
     say('Imported ' + plural(added) + (skipped ? ', skipped ' + skipped + ' invalid.' : '.'));
   } catch (err) { say('Import failed: ' + err.message); }
 };
 
-renderList(); resize(); syncUI(); syncCameraUI();
+renderList(); resize(); syncUI(); syncCameraUI(); syncRootUI();
 (function loop() { placeCamera(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
 </script>
 </body>
