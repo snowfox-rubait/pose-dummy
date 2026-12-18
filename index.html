@@ -184,6 +184,7 @@ function resize() {
 addEventListener('resize', resize);
 
 // ---------- Selection ----------
+const ORDER = Object.keys(joints);
 const LOCKED = 0xd9534f;
 const locks = new Set();
 const selEl = document.getElementById('sel'), ctrl = document.getElementById('ctrl');
@@ -270,7 +271,6 @@ document.getElementById('lockall').onclick = () => { ORDER.forEach(n => locks.ad
 document.getElementById('unlockall').onclick = () => { locks.clear(); paint(); syncUI(); };
 
 // ---------- Pose data ----------
-const ORDER = Object.keys(joints);
 const snapshot = () => ({snap: ORDER.map(n => joints[n].quaternion.toArray()), root: pelvis.position.toArray()});
 function apply(data, keepLocked) {
   const snap = Array.isArray(data) ? data : data.snap;
