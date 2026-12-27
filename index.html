@@ -4,18 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pose Dummy — single-file 3D pose editor by rubait</title>
-<meta name="description" content="Pose Dummy by rubait is a single-file Three.js 3D pose editor in the browser: click or pick a joint, drag to bend or twist, lock joints, free camera, save named poses and export/import them as JSON. No build step.">
+<meta name="description" content="Pose Dummy by rubait is a single-file Three.js 3D pose editor in the browser: click or pick a joint, drag to bend or twist, lock joints, free camera, save named poses, export/import them as JSON, and export AI image reference packs. No build step.">
 <meta name="author" content="Abdullah Al Rubait Turzo">
 <meta name="robots" content="index, follow">
 <link rel="canonical" href="https://pose-dummy.snowfox.live/">
 <meta property="og:title" content="Pose Dummy — single-file 3D pose editor by rubait">
-<meta property="og:description" content="Pose Dummy by rubait is a single-file Three.js 3D pose editor in the browser: click or pick a joint, drag to bend or twist, lock joints, free camera, save named poses and export/import them as JSON. No build step.">
+<meta property="og:description" content="Pose Dummy by rubait is a single-file Three.js 3D pose editor in the browser: click or pick a joint, drag to bend or twist, lock joints, free camera, save named poses, export/import them as JSON, and export AI image reference packs. No build step.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://pose-dummy.snowfox.live/">
 <meta property="og:site_name" content="snowfox.live">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="Pose Dummy — single-file 3D pose editor by rubait">
-<meta name="twitter:description" content="Pose Dummy by rubait is a single-file Three.js 3D pose editor in the browser: click or pick a joint, drag to bend or twist, lock joints, free camera, save named poses and export/import them as JSON. No build step.">
+<meta name="twitter:description" content="Pose Dummy by rubait is a single-file Three.js 3D pose editor in the browser: click or pick a joint, drag to bend or twist, lock joints, free camera, save named poses, export/import them as JSON, and export AI image reference packs. No build step.">
 <style>
   :root{--bg:#1a1e22;--panel:#23292f;--line:#38414a;--ink:#e6e9ec;--dim:#98a3ad;--acc:#ffb020}
   *{box-sizing:border-box}
@@ -40,6 +40,11 @@
   .sl output{color:var(--ink);font-variant-numeric:tabular-nums}
   #ctrl.off .sl,#ctrl.off #jreset{opacity:.45;pointer-events:none}
   button.on{background:#d9534f;border-color:#d9534f}
+  button:disabled{opacity:.55;cursor:wait}
+  select{font:inherit;font-size:12.5px;color:var(--ink);background:#15191d;border:1px solid var(--line);border-radius:6px;padding:6px 4px;min-width:0;flex:1}
+  .refnote{margin:-2px 0 8px}
+  .row>*{min-width:0}
+  #ctrl .row button{flex:1}
   @media(max-width:560px){#ui{width:calc(100% - 24px);max-height:42%;top:auto;bottom:12px}}
 </style>
 </head>
@@ -47,7 +52,7 @@
 <canvas id="c"></canvas>
 <div id="ui">
   <h1>Pose dummy</h1>
-  <p>Pick a joint from the list or click it, then drag it or use sliders/buttons. Drag bends forward/back/sideways; Shift+drag twists. Alt+drag moves the whole dummy. Locked joints (red) ignore drags, sliders, Reset and Load. Drag empty space to orbit, right-drag to pan, scroll/pinch to zoom.</p>
+  <p>Pick a joint from the list or click it, then drag it or use sliders/buttons. Drag bends forward/back/sideways; Shift+drag twists. Alt+drag moves the whole dummy. Locked joints (red) ignore drags, sliders, Reset and Load. Drag empty space to orbit, right-drag to pan, scroll/pinch to zoom. Export an AI reference pack when the pose and camera are ready.</p>
   <div id="sel">No joint selected</div>
   <div class="row"><select id="jointsel" aria-label="Select joint" style="flex:1;font:inherit;color:var(--ink);background:#15191d;border:1px solid var(--line);border-radius:6px;padding:6px"></select></div>
   <div id="ctrl">
@@ -67,7 +72,10 @@
   <div class="row"><button id="zoomout" aria-label="Zoom out">Zoom −</button><input type="range" id="zoom" min="1.2" max="8" step="0.01" value="3.4" aria-label="Camera zoom"><button id="zoomin" aria-label="Zoom in">Zoom +</button></div>
   <div class="row"><input id="name" placeholder="Pose name" aria-label="Pose name"><button id="save" class="main">Save pose</button></div>
   <ul id="list"></ul>
-  <div class="row"><button id="export">Export</button><button id="import">Import</button><input type="file" id="file" accept="application/json,.json" hidden></div>
+  <div class="row"><button id="export">Export poses</button><button id="import">Import poses</button><input type="file" id="file" accept="application/json,.json" hidden></div>
+  <div class="row"><select id="refsize" aria-label="AI reference image size"><option value="1024x1536" selected>1024×1536</option><option value="1024x1024">1024×1024</option><option value="1536x1024">1536×1024</option></select><select id="refframe" aria-label="AI reference framing"><option value="fit" selected>Fit whole</option><option value="current">Current view</option></select></div>
+  <div class="row"><button id="exportref" class="main" style="flex:1">Export AI reference pack</button></div>
+  <p class="empty refnote">ZIP with clean reference, OpenPose skeleton, depth map, and pose JSON.</p>
   <div id="msg" class="empty" role="status"></div>
 </div>
 
@@ -80,7 +88,8 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x1a1e22);
 const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 50);
 
-scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 0.9));
+const hemi = new THREE.HemisphereLight(0xffffff, 0x445566, 0.9);
+scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffffff, 0.8);
 sun.position.set(2, 4, 3); scene.add(sun);
 const grid = new THREE.GridHelper(4, 20, 0x4a5560, 0x2d353c);
@@ -194,6 +203,22 @@ function resize() {
   camera.aspect = w / h; camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize);
+function cameraSnapshot(source) {
+  const o = source || orbit;
+  return {theta: o.theta, phi: o.phi, dist: o.dist, target: o.target.toArray()};
+}
+function validCamera(c) {
+  return !!c && [c.theta, c.phi, c.dist].every(Number.isFinite) && c.dist > 0 &&
+    Array.isArray(c.target) && c.target.length === 3 && c.target.every(Number.isFinite);
+}
+function applyCamera(c) {
+  if (!validCamera(c) || cameraLocked) return;
+  orbit.theta = c.theta;
+  orbit.phi = Math.min(Math.PI - 0.05, Math.max(0.05, c.phi));
+  orbit.dist = Math.min(8, Math.max(1.2, c.dist));
+  orbit.target.fromArray(c.target);
+  syncCameraUI();
+}
 
 // ---------- Selection ----------
 const ORDER = Object.keys(joints);
@@ -288,6 +313,7 @@ function apply(data, keepLocked) {
   const snap = Array.isArray(data) ? data : data.snap;
   ORDER.forEach((n, i) => { if (!(keepLocked && locks.has(joints[n]))) joints[n].quaternion.fromArray(snap[i]); });
   if (!Array.isArray(data) && Array.isArray(data.root)) pelvis.position.fromArray(data.root);
+  if (!Array.isArray(data) && data.camera) applyCamera(data.camera);
   syncRootUI(); syncUI();
 }
 const undoStack = [];
@@ -418,7 +444,7 @@ function renderList() {
 }
 document.getElementById('save').onclick = () => {
   const name = nameEl.value.trim() || 'Pose ' + (saved.length + 1);
-  const cur = snapshot(); saved.push({name, snap: cur.snap, root: cur.root}); persist(); renderList(); nameEl.value = '';
+  const cur = snapshot(); saved.push({name, snap: cur.snap, root: cur.root, camera: cameraSnapshot()}); persist(); renderList(); nameEl.value = '';
 };
 document.getElementById('reset').onclick = () => { pushUndo(); ORDER.forEach(n => { if (!locks.has(joints[n])) joints[n].quaternion.identity(); }); syncUI(); };
 document.getElementById('undo').onclick = () => { const s = undoStack.pop(); if (s) apply(s, false); };
@@ -434,12 +460,10 @@ const plural = n => n + ' pose' + (n === 1 ? '' : 's');
 const validSnap = s => Array.isArray(s) && s.length === ORDER.length &&
   s.every(q => Array.isArray(q) && q.length === 4 && q.every(Number.isFinite));
 document.getElementById('export').onclick = () => {
-  const cur = snapshot(); const poses = saved.length ? saved : [{name: 'Current pose', snap: cur.snap, root: cur.root}];
-  const data = {format: 'pose-dummy', version: 1, joints: ORDER, poses};
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], {type: 'application/json'}));
-  const a = document.createElement('a');
-  a.href = url; a.download = 'pose-dummy-poses.json'; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const cur = snapshot();
+  const poses = saved.length ? saved : [{name: 'Current pose', snap: cur.snap, root: cur.root, camera: cameraSnapshot()}];
+  const data = {format: 'pose-dummy', version: 2, joints: ORDER, poses};
+  downloadBlob(new Blob([JSON.stringify(data, null, 1)], {type: 'application/json'}), 'pose-dummy-poses.json');
   say('Exported ' + plural(poses.length) + '.');
 };
 document.getElementById('import').onclick = () => fileEl.click();
@@ -458,12 +482,321 @@ fileEl.onchange = async () => {
       if (names && Array.isArray(snap) && names.length === snap.length) snap = ORDER.map(n => snap[names.indexOf(n)]);
       if (!validSnap(snap)) { skipped++; continue; }
       snap = snap.map(q => new THREE.Quaternion().fromArray(q).normalize().toArray());
-      saved.push({name: String(p.name || 'Imported ' + (saved.length + 1)).slice(0, 60), snap, root: Array.isArray(p.root) && p.root.length === 3 && p.root.every(Number.isFinite) ? p.root : undefined}); added++;
+      saved.push({name: String(p.name || 'Imported ' + (saved.length + 1)).slice(0, 60), snap, root: Array.isArray(p.root) && p.root.length === 3 && p.root.every(Number.isFinite) ? p.root : undefined, camera: validCamera(p.camera) ? p.camera : undefined}); added++;
     }
     persist(); renderList();
     say('Imported ' + plural(added) + (skipped ? ', skipped ' + skipped + ' invalid.' : '.'));
   } catch (err) { say('Import failed: ' + err.message); }
 };
+
+// ---------- AI reference pack ----------
+const refSizeEl = document.getElementById('refsize');
+const refFrameEl = document.getElementById('refframe');
+const refButton = document.getElementById('exportref');
+const OPENPOSE_LIMBS = [
+  [1, 2, 'rgb(255,0,0)'], [1, 5, 'rgb(255,85,0)'],
+  [2, 3, 'rgb(255,170,0)'], [3, 4, 'rgb(255,255,0)'],
+  [5, 6, 'rgb(170,255,0)'], [6, 7, 'rgb(85,255,0)'],
+  [1, 8, 'rgb(0,255,0)'], [8, 9, 'rgb(0,255,85)'],
+  [9, 10, 'rgb(0,255,170)'], [1, 11, 'rgb(0,255,255)'],
+  [11, 12, 'rgb(0,170,255)'], [12, 13, 'rgb(0,85,255)'],
+  [1, 0, 'rgb(0,0,255)'], [0, 14, 'rgb(85,0,255)'],
+  [14, 16, 'rgb(170,0,255)'], [0, 15, 'rgb(255,0,255)'],
+  [15, 17, 'rgb(255,0,170)']
+];
+const OPENPOSE_POINT_COLORS = [
+  'rgb(255,0,0)', 'rgb(255,85,0)', 'rgb(255,170,0)', 'rgb(255,255,0)',
+  'rgb(170,255,0)', 'rgb(85,255,0)', 'rgb(0,255,0)', 'rgb(0,255,85)',
+  'rgb(0,255,170)', 'rgb(0,255,255)', 'rgb(0,170,255)', 'rgb(0,85,255)',
+  'rgb(0,0,255)', 'rgb(85,0,255)', 'rgb(170,0,255)', 'rgb(255,0,255)',
+  'rgb(255,0,170)', 'rgb(255,0,85)'
+];
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function canvasBlob(canvasEl) {
+  return new Promise((resolve, reject) => {
+    canvasEl.toBlob(blob => blob ? resolve(blob) : reject(new Error('PNG encoding failed')), 'image/png');
+  });
+}
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+async function zipBlob(files) {
+  const encoder = new TextEncoder();
+  const chunks = [], central = [];
+  let offset = 0;
+  const now = new Date();
+  const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2);
+  const dosDate = ((Math.max(1980, now.getFullYear()) - 1980) << 9) |
+    ((now.getMonth() + 1) << 5) | now.getDate();
+  for (const file of files) {
+    const name = encoder.encode(file.name);
+    const data = new Uint8Array(await file.blob.arrayBuffer());
+    const crc = crc32(data);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);
+    local.setUint16(6, 0x0800, true); // UTF-8 filenames
+    local.setUint16(8, 0, true);      // stored; PNGs are already compressed
+    local.setUint16(10, dosTime, true);
+    local.setUint16(12, dosDate, true);
+    local.setUint32(14, crc, true);
+    local.setUint32(18, data.length, true);
+    local.setUint32(22, data.length, true);
+    local.setUint16(26, name.length, true);
+    chunks.push(new Uint8Array(local.buffer), name, data);
+
+    const header = new DataView(new ArrayBuffer(46));
+    header.setUint32(0, 0x02014b50, true);
+    header.setUint16(4, 20, true);
+    header.setUint16(6, 20, true);
+    header.setUint16(8, 0x0800, true);
+    header.setUint16(10, 0, true);
+    header.setUint16(12, dosTime, true);
+    header.setUint16(14, dosDate, true);
+    header.setUint32(16, crc, true);
+    header.setUint32(20, data.length, true);
+    header.setUint32(24, data.length, true);
+    header.setUint16(28, name.length, true);
+    header.setUint32(42, offset, true);
+    central.push(new Uint8Array(header.buffer), name);
+    offset += 30 + name.length + data.length;
+  }
+  const centralSize = central.reduce((sum, chunk) => sum + chunk.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, centralSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...chunks, ...central, new Uint8Array(end.buffer)], {type: 'application/zip'});
+}
+function safeBaseName(name) {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'pose';
+}
+function dummyMeshes() {
+  const pickableSet = new Set(pickables);
+  const meshes = [];
+  scene.traverse(obj => { if (obj.isMesh && !pickableSet.has(obj)) meshes.push(obj); });
+  return meshes;
+}
+function dummyWorldPoints(meshes) {
+  scene.updateMatrixWorld(true);
+  const points = [];
+  for (const mesh of meshes) {
+    const attr = mesh.geometry.getAttribute('position');
+    for (let i = 0; i < attr.count; i++) {
+      points.push(new THREE.Vector3().fromBufferAttribute(attr, i).applyMatrix4(mesh.matrixWorld));
+    }
+  }
+  return points;
+}
+function makeExportCamera(width, height, framing, points) {
+  const theta = orbit.theta, phi = orbit.phi;
+  const dir = new THREE.Vector3(
+    Math.sin(phi) * Math.sin(theta), Math.cos(phi), Math.sin(phi) * Math.cos(theta)).normalize();
+  let target = orbit.target.clone(), dist = orbit.dist;
+  if (framing === 'fit') {
+    const box = new THREE.Box3();
+    points.forEach(p => box.expandByPoint(p));
+    target = box.getCenter(new THREE.Vector3());
+    const right = new THREE.Vector3(0, 1, 0).cross(dir).normalize();
+    const up = dir.clone().cross(right).normalize();
+    const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+    const tanH = tanV * width / height;
+    const margin = 1.08;
+    dist = 0.5;
+    for (const point of points) {
+      const rel = point.clone().sub(target);
+      const along = rel.dot(dir);
+      dist = Math.max(dist, along + 0.25,
+        along + Math.abs(rel.dot(right)) * margin / tanH,
+        along + Math.abs(rel.dot(up)) * margin / tanV);
+    }
+  }
+  const exportCamera = new THREE.PerspectiveCamera(camera.fov, width / height, 0.1, 50);
+  exportCamera.position.copy(target).addScaledVector(dir, dist);
+  exportCamera.lookAt(target);
+  exportCamera.updateMatrixWorld(true);
+  return {camera: exportCamera, theta, phi, dist, target};
+}
+function worldJoint(name) { return joints[name].getWorldPosition(new THREE.Vector3()); }
+function headPoint(x, y, z) { return head.localToWorld(new THREE.Vector3(x, y, z)); }
+function openPoseKeypoints(exportState, width, height) {
+  scene.updateMatrixWorld(true);
+  const shoulderL = worldJoint('Shoulder L'), shoulderR = worldJoint('Shoulder R');
+  const worldPoints = [
+    headPoint(0, 0.1, 0.16),
+    shoulderL.clone().add(shoulderR).multiplyScalar(0.5),
+    shoulderR, worldJoint('Elbow R'), worldJoint('Wrist R'),
+    shoulderL, worldJoint('Elbow L'), worldJoint('Wrist L'),
+    worldJoint('Hip R'), worldJoint('Knee R'), worldJoint('Ankle R'),
+    worldJoint('Hip L'), worldJoint('Knee L'), worldJoint('Ankle L'),
+    headPoint(-0.04, 0.12, 0.105), headPoint(0.04, 0.12, 0.105),
+    headPoint(-0.115, 0.1, 0), headPoint(0.115, 0.1, 0)
+  ];
+  return worldPoints.map(point => {
+    const view = point.clone().applyMatrix4(exportState.camera.matrixWorldInverse);
+    if (-view.z <= exportState.camera.near) return null;
+    const ndc = point.clone().project(exportState.camera);
+    return {x: (ndc.x * 0.5 + 0.5) * width, y: (-ndc.y * 0.5 + 0.5) * height, confidence: 1};
+  });
+}
+function drawOpenPose(keypoints, width, height) {
+  const out = document.createElement('canvas');
+  out.width = width; out.height = height;
+  const ctx = out.getContext('2d');
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, width, height);
+  const lineWidth = Math.max(3, Math.round(Math.min(width, height) / 128));
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = lineWidth;
+  ctx.globalAlpha = 0.9;
+  for (const [a, b, color] of OPENPOSE_LIMBS) {
+    if (!keypoints[a] || !keypoints[b]) continue;
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(keypoints[a].x, keypoints[a].y);
+    ctx.lineTo(keypoints[b].x, keypoints[b].y);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  keypoints.forEach((point, i) => {
+    if (!point) return;
+    ctx.fillStyle = OPENPOSE_POINT_COLORS[i];
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, Math.max(3, lineWidth * 0.75), 0, Math.PI * 2);
+    ctx.fill();
+  });
+  return out;
+}
+async function renderReferenceImages(width, height, exportState, points) {
+  const exportCanvas = document.createElement('canvas');
+  const exportRenderer = new THREE.WebGLRenderer({
+    canvas: exportCanvas, antialias: true, preserveDrawingBuffer: true
+  });
+  exportRenderer.setPixelRatio(1);
+  exportRenderer.setSize(width, height, false);
+
+  const oldBackground = scene.background;
+  const oldOverride = scene.overrideMaterial;
+  const oldGridVisible = grid.visible;
+  const oldPickVisible = pickables.map(p => p.visible);
+  const jointMaterials = ORDER.map(n => joints[n].userData.mesh.material);
+  const oldBodyColor = bodyMat.color.getHex();
+  const oldNoseColor = nose.material.color.getHex();
+  const oldJointColors = jointMaterials.map(m => m.color.getHex());
+  const oldHemiColor = hemi.color.getHex(), oldHemiGround = hemi.groundColor.getHex();
+  const oldHemiIntensity = hemi.intensity, oldSunIntensity = sun.intensity;
+  let depthMaterial = null;
+  try {
+    grid.visible = false;
+    pickables.forEach(p => { p.visible = false; });
+    scene.overrideMaterial = null;
+    scene.background = new THREE.Color(0xe9e9e9);
+    bodyMat.color.setHex(0x8f8f8f);
+    nose.material.color.setHex(0x8f8f8f);
+    jointMaterials.forEach(m => m.color.setHex(0x7d7d7d));
+    hemi.color.setHex(0xffffff); hemi.groundColor.setHex(0x777777); hemi.intensity = 0.85;
+    sun.intensity = 0.55;
+    exportRenderer.render(scene, exportState.camera);
+    const reference = await canvasBlob(exportCanvas);
+
+    let nearest = Infinity, farthest = -Infinity;
+    for (const point of points) {
+      const depth = -point.clone().applyMatrix4(exportState.camera.matrixWorldInverse).z;
+      nearest = Math.min(nearest, depth);
+      farthest = Math.max(farthest, depth);
+    }
+    if (!Number.isFinite(nearest) || !Number.isFinite(farthest) || farthest <= nearest) {
+      nearest = Math.max(0.1, exportState.dist - 1);
+      farthest = exportState.dist + 1;
+    }
+    const nearDepth = Math.max(0.1, nearest - 0.05);
+    const farDepth = farthest + 0.15;
+    depthMaterial = new THREE.ShaderMaterial({
+      uniforms: {nearDepth: {value: nearDepth}, farDepth: {value: farDepth}},
+      vertexShader: 'varying float vDepth; void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vDepth = -mv.z; gl_Position = projectionMatrix * mv; }',
+      fragmentShader: 'uniform float nearDepth; uniform float farDepth; varying float vDepth; void main() { float g = 1.0 - clamp((vDepth - nearDepth) / (farDepth - nearDepth), 0.0, 1.0); gl_FragColor = vec4(g, g, g, 1.0); }'
+    });
+    scene.background = new THREE.Color(0x000000);
+    scene.overrideMaterial = depthMaterial;
+    exportRenderer.render(scene, exportState.camera);
+    const depth = await canvasBlob(exportCanvas);
+    return {reference, depth, nearDepth, farDepth};
+  } finally {
+    scene.background = oldBackground;
+    scene.overrideMaterial = oldOverride;
+    grid.visible = oldGridVisible;
+    pickables.forEach((p, i) => { p.visible = oldPickVisible[i]; });
+    bodyMat.color.setHex(oldBodyColor);
+    nose.material.color.setHex(oldNoseColor);
+    jointMaterials.forEach((m, i) => m.color.setHex(oldJointColors[i]));
+    hemi.color.setHex(oldHemiColor); hemi.groundColor.setHex(oldHemiGround);
+    hemi.intensity = oldHemiIntensity; sun.intensity = oldSunIntensity;
+    if (depthMaterial) depthMaterial.dispose();
+    exportRenderer.dispose();
+    if (exportRenderer.forceContextLoss) exportRenderer.forceContextLoss();
+  }
+}
+async function exportReferencePack() {
+  if (refButton.disabled) return;
+  refButton.disabled = true;
+  say('Building AI reference pack…');
+  try {
+    const [width, height] = refSizeEl.value.split('x').map(Number);
+    const framing = refFrameEl.value;
+    const points = dummyWorldPoints(dummyMeshes());
+    const exportState = makeExportCamera(width, height, framing, points);
+    const keypoints = openPoseKeypoints(exportState, width, height);
+    const openPose = await canvasBlob(drawOpenPose(keypoints, width, height));
+    const images = await renderReferenceImages(width, height, exportState, points);
+    const name = nameEl.value.trim() || 'Current pose';
+    const base = safeBaseName(name);
+    const cur = snapshot();
+    const flatKeypoints = keypoints.flatMap(p => p ?
+      [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100, p.confidence] : [0, 0, 0]);
+    const data = {
+      format: 'pose-dummy', version: 2, joints: ORDER,
+      poses: [{name, snap: cur.snap, root: cur.root, camera: cameraSnapshot(exportState)}],
+      reference: {
+        width, height, framing, fov: camera.fov,
+        camera: {...cameraSnapshot(exportState), position: exportState.camera.position.toArray()},
+        sourceCamera: cameraSnapshot(),
+        depth: {near: images.nearDepth, far: images.farDepth, convention: 'white-near-black-far'},
+        openpose: {width, height, people: [{pose_keypoints_2d: flatKeypoints}]}
+      }
+    };
+    const zip = await zipBlob([
+      {name: base + '-reference.png', blob: images.reference},
+      {name: base + '-openpose.png', blob: openPose},
+      {name: base + '-depth.png', blob: images.depth},
+      {name: base + '.json', blob: new Blob([JSON.stringify(data, null, 1)], {type: 'application/json'})}
+    ]);
+    downloadBlob(zip, base + '-reference-pack.zip');
+    say('Exported AI reference pack (' + width + ' × ' + height + ', ' + framing + ' framing).');
+  } catch (err) {
+    console.error(err);
+    say('Reference export failed: ' + err.message);
+  } finally {
+    refButton.disabled = false;
+  }
+}
+refButton.onclick = exportReferencePack;
 
 renderList(); resize(); syncUI(); syncCameraUI(); syncRootUI();
 (function loop() { placeCamera(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
